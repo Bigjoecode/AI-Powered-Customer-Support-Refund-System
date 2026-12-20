@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Backend types and tests
+        working-directory: backend
+        run: npm ci && npm run typecheck && npm test
+      - name: Frontend types and build
+        working-directory: frontend
+        run: npm ci && npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: docker compose up --build --detach --wait
+      - name: Submit a refund through the web container
+        run: |
+          set -euo pipefail
+          base=http://localhost:3000
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors "$base/" | grep -q '<title>Refund Desk</title>'
+          token=$(curl -fsS "$base/api/demo/sign-in" -H 'Content-Type: application/json' -d '{"customerId":"CUS-001"}' | jq -er .token)
+          status=$(curl -fsS "$base/api/customer/refunds" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -d '{"itemId":"ORD-1001-1","message":"It arrived damaged"}' | jq -er .status)
+          test "$status" = approved
+      - name: Check that data survives recreating the containers
+        run: |
+          set -euo pipefail
+          docker compose down
+          docker compose up --detach --wait
+          base=http://localhost:3000
+          token=$(curl -fsS --retry 10 --retry-delay 1 --retry-all-errors "$base/api/demo/sign-in" -H 'Content-Type: application/json' -d '{"customerId":"CUS-001"}' | jq -er .token)
+          curl -fsS "$base/api/customer/refunds" -H "Authorization: Bearer $token" | jq -e 'length == 1'
+      - name: Logs
+        if: failure()
+        run: docker compose logs
