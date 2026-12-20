@@ -152,6 +152,59 @@ test('requests interrupted by a restart are sent to a person', async () => {
   assert.equal(service.repo.getRequest('RF-STUCK')!.status, 'escalated');
 });
 
+test('a reply interrupted by a restart is still sent', async () => {
+  const { service } = await start();
+  service.repo.insertRequest({ id: 'RF-QUIET', customerId: 'CUS-001', itemId: 'ORD-1001-1', amountCents: 129_00, aiMode: 'openai' });
+  service.repo.addMessage('RF-QUIET', 'customer', 'Broken');
+  service.repo.updateRequest('RF-QUIET', 'processing', { status: 'approved' });
+  assert.equal(service.recoverInterrupted(), 1);
+  assert.match(service.repo.listMessages('RF-QUIET').at(-1)!.body, /refund of \$129\.00/);
+  assert.equal(service.recoverInterrupted(), 0);
+});
+
+test('customers can follow a request while it is being processed', async () => {
+  const offline = createOfflineProvider();
+  let finishAnalysis = () => {};
+  let finishReply = () => {};
+  const { call, signIn } = await start({
+    mode: 'openai',
+    analyze: async (input) => {
+      await new Promise<void>((resolve) => (finishAnalysis = resolve));
+      return offline.analyze(input);
+    },
+    draftReply: async (input) => {
+      await new Promise<void>((resolve) => (finishReply = resolve));
+      return offline.draftReply(input);
+    },
+  });
+  const token = await signIn('CUS-001');
+  const submitted = call('POST', '/customer/refunds', token, { itemId: 'ORD-1001-1', message: 'Arrived broken' });
+  const reach = async (stage: string) => {
+    for (let i = 0; i < 200; i++) {
+      if ((await call('GET', '/customer/refunds', token)).body[0]?.stage === stage) return;
+    }
+    assert.fail('never reached stage ' + stage);
+  };
+  await reach('reading');
+  finishAnalysis();
+  await reach('replying');
+  finishReply();
+  const { body } = await submitted;
+  assert.deepEqual([body.status, body.stage], ['approved', null]);
+});
+
+test('items show how long the refund window stays open', async () => {
+  const { call, signIn } = await start();
+  const left = async (customer: string) => (await call('GET', '/customer/items', await signIn(customer))).body[0].refundDaysLeft;
+  assert.deepEqual([await left('CUS-001'), await left('CUS-002'), await left('CUS-006')], [24, -17, null]);
+});
+
+test('only staff can read the full policy', async () => {
+  const { call, signIn, admin } = await start();
+  assert.equal((await call('GET', '/admin/policy', await signIn('CUS-001'))).status, 403);
+  assert.match((await call('GET', '/admin/policy', await admin())).body.markdown, /Final sale/);
+});
+
 test('rejects bad input', async () => {
   const { submit, call, admin } = await start();
   assert.equal((await submit('CUS-001', 'ORD-1001-1', '   ')).status, 400);

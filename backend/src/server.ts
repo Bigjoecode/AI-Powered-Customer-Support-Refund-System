@@ -19,7 +19,7 @@ const ai = createAiProvider(config);
 
 const { app, service } = createApp(db, ai, config);
 const recovered = service.recoverInterrupted();
-if (recovered) console.log(`[startup] sent ${recovered} interrupted request(s) to human review`);
+if (recovered) console.log(`[startup] recovered ${recovered} interrupted request(s)`);
 
 const server = app.listen(config.port, () => {
   console.log(`[startup] API on port ${config.port}, AI mode: ${ai.mode}`);

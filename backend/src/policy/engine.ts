@@ -59,6 +59,12 @@ const DAY_MS = 86_400_000;
 const FAULT_REASONS = ['damaged', 'defective', 'incorrect_item'];
 const SPECIALIST = 'This request needs a closer look from one of our support specialists.';
 
+const daysSince = (date: Date, now: Date) => Math.floor((now.getTime() - date.getTime()) / DAY_MS);
+
+/** Negative once the refund window has closed. */
+export const refundDaysLeft = (deliveredAt: Date, now = new Date()) =>
+  POLICY.refundWindowDays - daysSince(deliveredAt, now);
+
 /**
  * Ordered rules: the first one that triggers decides.
  * Denials based purely on order data come first, then everything that needs a person,
@@ -80,7 +86,7 @@ const RULES: Rule[] = [
     customerReason: `Refunds must be requested within ${POLICY.refundWindowDays} days of delivery, and that window has passed for this order.`,
     check: (f) => {
       if (!f.deliveredAt) return [false, 'Not delivered yet, so the window has not started.'];
-      const days = Math.floor((f.now.getTime() - f.deliveredAt.getTime()) / DAY_MS);
+      const days = daysSince(f.deliveredAt, f.now);
       return [days > POLICY.refundWindowDays, `Delivered ${days} day(s) ago; limit is ${POLICY.refundWindowDays}.`];
     },
   },

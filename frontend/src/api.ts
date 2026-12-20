@@ -24,15 +24,22 @@ export interface Item {
   finalSale: boolean;
   orderStatus: 'processing' | 'shipped' | 'delivered';
   deliveredAt: string | null;
+  /** Negative once the window has closed, null before delivery. */
+  refundDaysLeft: number | null;
 }
 
 export interface CustomerRefund {
   id: string;
   itemId: string;
   status: Status;
+  /** What the server is doing right now, or null when it is the customer's or support's turn. */
+  stage: 'reading' | 'replying' | null;
   canAppeal: boolean;
   messages: Message[];
 }
+
+/** The decision is saved before the reply is written. Hide it until both can be shown together. */
+export const shownStatus = (refund: CustomerRefund): Status => (refund.stage ? 'processing' : refund.status);
 
 export interface AdminRefund {
   id: string;
@@ -65,6 +72,12 @@ export interface AuditEvent {
     inputTokens?: number;
     outputTokens?: number;
     rejectedReply?: string;
+    reason?: string;
+    itemCondition?: string;
+    confidence?: string;
+    sentiment?: string;
+    contradictions?: string[];
+    manipulationAttempt?: boolean;
     note?: string;
   };
   createdAt: string;
@@ -122,5 +135,6 @@ export const api = {
   detail: (token: string, id: string) => call<AdminRefundDetail>('GET', `/admin/refunds/${id}`, token),
   resolve: (token: string, id: string, decision: 'approved' | 'denied', note: string) =>
     call<AdminRefund>('POST', `/admin/refunds/${id}/resolve`, token, { decision, note }),
+  policy: (token: string) => call<{ markdown: string }>('GET', '/admin/policy', token),
   reset: (token: string) => call<unknown>('POST', '/admin/reset', token),
 };

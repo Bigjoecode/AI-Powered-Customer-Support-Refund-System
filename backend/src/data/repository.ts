@@ -121,6 +121,11 @@ export function createRepository(db: DatabaseSync) {
 
     listStuckRequests: () => all<RequestRow>(`${REQUEST_QUERY} WHERE r.status = 'processing'`),
 
+    /** Decided, but the server stopped before the customer got an answer. */
+    listUnanswered: () =>
+      all<RequestRow>(`${REQUEST_QUERY} WHERE r.status <> 'processing'
+        AND (SELECT role FROM messages WHERE request_id = r.id ORDER BY id DESC LIMIT 1) = 'customer'`),
+
     listMessages: (requestId: string) => all<MessageRow>('SELECT * FROM messages WHERE request_id = ? ORDER BY id', requestId),
     addMessage: (requestId: string, role: MessageRow['role'], body: string) =>
       db.prepare('INSERT INTO messages (request_id, role, body, created_at) VALUES (?, ?, ?, ?)').run(requestId, role, body, timestamp()),

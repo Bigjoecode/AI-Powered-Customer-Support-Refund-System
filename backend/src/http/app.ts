@@ -9,6 +9,7 @@ import type { Config } from '../config.ts';
 import { resetDatabase } from '../data/database.ts';
 import type { RequestRow } from '../data/repository.ts';
 import { ApiError } from '../errors.ts';
+import { refundDaysLeft } from '../policy/engine.ts';
 import { createRefundService } from '../services/refunds.ts';
 import { createAuth, safeEqual } from './auth.ts';
 
@@ -44,18 +45,30 @@ export function createApp(db: DatabaseSync, ai: AiProvider, config: Pick<Config,
   app.use(helmet());
   app.use(express.json({ limit: '16kb' }));
 
+  /**
+   * Where a request is while the customer waits. The decision is saved before the reply is
+   * written, so the UI uses this to reveal both together.
+   */
+  const stageOf = (status: RequestRow['status'], lastRole?: string) =>
+    status === 'processing' ? 'reading' : lastRole === 'customer' ? 'replying' : null;
+
   /** What a customer may see. Leaves out rule codes, risk signals and AI notes. */
-  const customerView = (r: RequestRow) => ({
-    id: r.id,
-    orderId: r.order_id,
-    itemId: r.item_id,
-    itemName: r.item_name,
-    status: r.status,
-    amountCents: r.amount_cents,
-    canAppeal: r.status === 'denied' && !r.appealed && !r.resolved_by && !repo.findActiveRequest(r.item_id),
-    createdAt: r.created_at,
-    messages: repo.listMessages(r.id).map((m) => ({ id: m.id, role: m.role, body: m.body, createdAt: m.created_at })),
-  });
+  const customerView = (r: RequestRow) => {
+    const messages = repo.listMessages(r.id);
+    return {
+      id: r.id,
+      orderId: r.order_id,
+      itemId: r.item_id,
+      itemName: r.item_name,
+      status: r.status,
+      stage: stageOf(r.status, messages.at(-1)?.role),
+      amountCents: r.amount_cents,
+      canAppeal: r.status === 'denied' && !r.appealed && !r.resolved_by && !repo.findActiveRequest(r.item_id),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      messages: messages.map((m) => ({ id: m.id, role: m.role, body: m.body, createdAt: m.created_at })),
+    };
+  };
 
   const adminView = (r: RequestRow) => ({
     id: r.id,
@@ -79,7 +92,6 @@ export function createApp(db: DatabaseSync, ai: AiProvider, config: Pick<Config,
 
   // --- Public ---
   app.get('/api/health', (_req, res) => void res.json({ status: 'ok', aiMode: ai.mode }));
-  app.get('/api/policy', (_req, res) => void res.json({ markdown: policyDocument }));
 
   // Demo sign-in: pick a sample customer. A real store would use its own customer login here.
   app.get('/api/demo/customers', (_req, res) => {
@@ -106,6 +118,7 @@ export function createApp(db: DatabaseSync, ai: AiProvider, config: Pick<Config,
         orderStatus: i.order_status,
         placedAt: i.placed_at,
         deliveredAt: i.delivered_at,
+        refundDaysLeft: i.delivered_at ? refundDaysLeft(new Date(i.delivered_at)) : null,
       })),
     );
   });
@@ -131,6 +144,8 @@ export function createApp(db: DatabaseSync, ai: AiProvider, config: Pick<Config,
     res.json({ token: auth.issue({ role: 'admin' }) });
   });
   app.use('/api/admin', auth.requireAdmin);
+  // Staff only: the full policy names the risk thresholds.
+  app.get('/api/admin/policy', (_req, res) => void res.json({ markdown: policyDocument }));
   app.get('/api/admin/refunds', (_req, res) => {
     const totals = { processing: 0, needs_info: 0, approved: 0, denied: 0, escalated: 0 };
     let approvedCents = 0;

@@ -209,7 +209,7 @@ export function createRefundService(db: DatabaseSync, ai: AiProvider) {
       return repo.getRequest(requestId)!;
     },
 
-    /** If the server stopped in the middle of a request, hand it to a person instead of leaving it stuck. */
+    /** If the server stopped in the middle of a request, finish it safely instead of leaving the customer waiting. */
     recoverInterrupted(): number {
       const stuck = repo.listStuckRequests();
       for (const request of stuck) {
@@ -219,7 +219,23 @@ export function createRefundService(db: DatabaseSync, ai: AiProvider) {
           repo.addAudit(request.id, 'recovered', 'Processing was interrupted by a restart; sent to human review');
         });
       }
-      return stuck.length;
+      const unanswered = repo.listUnanswered();
+      for (const { id, status, customer_name, item_name, amount_cents } of unanswered) {
+        const reply =
+          status === 'needs_info' || status === 'processing'
+            ? DEFAULT_QUESTION
+            : templateReply({
+                firstName: customer_name.split(' ')[0]!,
+                itemName: item_name,
+                decision: status,
+                amount: formatUsd(amount_cents),
+                customerReason: '',
+                sentiment: 'calm',
+              }).replace(/ {2,}/g, ' ');
+        repo.addMessage(id, 'assistant', reply);
+        repo.addAudit(id, 'recovered', 'A restart interrupted the reply; sent the standard reply');
+      }
+      return stuck.length + unanswered.length;
     },
   };
 }
